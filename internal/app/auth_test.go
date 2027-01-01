@@ -28,6 +28,8 @@ import (
 
 	"gitea.dev/cli/internal/auth"
 	"gitea.dev/cli/internal/clierr"
+	"gitea.dev/cli/internal/git"
+	"gitea.dev/cli/internal/git/gittest"
 	"gitea.dev/cli/internal/settings"
 	"gitea.dev/cli/internal/terminal"
 	"gitea.dev/cli/internal/transport"
@@ -754,6 +756,40 @@ func TestAuthLoginAsksHowToLogIn(t *testing.T) {
 	credential, err = deps.Credentials.Load(server.URL, "alice", settings.StoreFile)
 	require.NoError(t, err)
 	require.Equal(t, "rotated-token", credential.AccessToken)
+}
+
+func TestAuthLoginConfiguresGitCredentialsForTheInstance(t *testing.T) {
+	server := newAuthenticatedServer(http.NotFoundHandler())
+	defer server.Close()
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "default", want: true},
+		{name: "no-setup-git", args: []string{"--no-setup-git"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gittest.Isolate(t)
+			deps, _, _ := testDeps(t)
+			deps.Git = git.System{}
+			deps.Streams.In = strings.NewReader("login-token\n")
+			args := append([]string{"auth", "login", "--host", server.URL, "--with-token", "--credential-store", "file", "--no-input"}, tc.args...)
+			require.NoError(t, Execute(context.Background(), deps, args))
+			scope := git.HelperScope(context.Background(), deps.Git, "", server.URL)
+			if !tc.want {
+				require.Empty(t, scope)
+				return
+			}
+			require.Equal(t, "global", scope)
+			helper, err := deps.Git.Output(context.Background(), "", false, "config", "--global", "--get-all", "credential."+server.URL+".helper")
+			require.NoError(t, err)
+			require.Contains(t, helper, "auth git-credential --host "+server.URL)
+			useHttpPath, err := deps.Git.Output(context.Background(), "", false, "config", "--global", "--get", "credential."+server.URL+".useHttpPath")
+			require.NoError(t, err)
+			require.Equal(t, "true", useHttpPath)
+		})
+	}
 }
 
 func TestAuthLoginReplacesACredentialOnlyWhenConfirmed(t *testing.T) {

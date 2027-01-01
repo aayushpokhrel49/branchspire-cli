@@ -73,6 +73,10 @@ bh auth login --host https://branchspire.example --with-token < token-file
 Alternatively, `bh auth login --host https://branchspire.example --oauth` authorizes the built-in
 **BranchSpire CLI** application in your browser. OAuth availability depends on the instance.
 
+Logging in also configures Git to use `bh` for the instance's HTTPS credentials, so `git clone`,
+`git fetch` and `git push` use the active account without asking for a username or password.
+Pass `--no-setup-git` to skip this, or run `bh auth setup-git` to configure an existing login.
+
 Check the active account with `bh auth status --verify`. For CI, supply `GITEA_TOKEN` together
 with `GITEA_CLI_HOST` or `GITEA_INSTANCE_URL`; environment credentials are never persisted.
 

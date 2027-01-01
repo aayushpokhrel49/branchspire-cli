@@ -34,7 +34,7 @@ var oauthScopes = func() []string {
 }()
 
 func (a *application) loginCommand() *cobra.Command {
-	var withToken, oauth, insecure bool
+	var withToken, oauth, insecure, noSetupGit bool
 	var backend, clientID, sshKey, sshAgentPrincipal, sshAgentKey, clientCert, clientKey string
 	var scopes, headerArgs []string
 	login := &cobra.Command{
@@ -42,6 +42,10 @@ func (a *application) loginCommand() *cobra.Command {
 		Annotations: map[string]string{"bh.text": "login does not return a resource", "bh.confirm": "true"},
 		Long: `Log in to a BranchSpire instance. On a terminal without a method flag, bh asks for the instance,
 how to log in, where to keep the token and whether git should use bh for the instance.
+
+On success, bh configures Git to use bh for the instance's HTTPS credentials, so git clone,
+fetch and push authenticate with the account without asking for a username or password. Pass
+--no-setup-git to skip this; bh auth setup-git can configure Git again later.
 
 Create a token on the instance under Settings > Applications. Logging in to an account
 that bh already has replaces its stored credential after a confirmation (or with --yes).
@@ -117,7 +121,7 @@ $ bh auth login --host branchspire.example.com --with-token --header 'CF-Access-
 					return clierr.Wrap(clierr.Usage, err)
 				}
 			}
-			answers := terminal.LoginAnswers{Host: instance, Store: backend, SSHKey: sshKey}
+			answers := terminal.LoginAnswers{Host: instance, Store: backend, SSHKey: sshKey, SetupGit: !noSetupGit}
 			switch {
 			case oauth:
 				answers.Method = terminal.LoginOAuth
@@ -130,9 +134,9 @@ $ bh auth login --host branchspire.example.com --with-token --header 'CF-Access-
 				if answers.Host == "" {
 					answers.Host = a.suggestedHost(cmd.Context())
 				}
-				answers.SSHKey, answers.SetupGit = defaultSSHKey(), true
+				answers.SSHKey, answers.SetupGit = defaultSSHKey(), !noSetupGit
 				questions := terminal.LoginQuestions{
-					Host: instance == "", Method: true, Store: !cmd.Flags().Changed("credential-store"), SetupGit: true,
+					Host: instance == "", Method: true, Store: !cmd.Flags().Changed("credential-store"), SetupGit: !noSetupGit,
 					ResolveHost: resolveHost,
 					TokenHint:   func(host string) string { return "Create one at " + host + "/user/settings/applications" },
 				}
@@ -256,7 +260,7 @@ $ bh auth login --host branchspire.example.com --with-token --header 'CF-Access-
 			}
 			a.done(cmd, "Logged in to %s as %s (%s)", instance, user, credentialLabel(account))
 			a.defaultToFirstInstance(cmd, instance)
-			if interactive && answers.SetupGit {
+			if answers.SetupGit {
 				if err := a.setupGit(cmd, instance, false, false); err != nil {
 					a.warn(cmd, "Could not configure git: %v; run bh auth setup-git", err)
 				}
@@ -272,6 +276,7 @@ $ bh auth login --host branchspire.example.com --with-token --header 'CF-Access-
 	login.Flags().StringVar(&clientKey, "client-key", "", "Unencrypted PEM private key `file` of --client-cert (default: the key in the --client-cert file); convert a PKCS#12 file with: openssl pkcs12 -in cert.p12 -nocerts -nodes -out key.pem")
 	login.Flags().StringArrayVar(&headerArgs, "header", nil, "Send the `\"Name: value\"` header with every request to this instance, such as an access proxy needs; a value of $NAME or ${NAME} is read from that environment variable (repeatable)")
 	login.Flags().BoolVar(&withToken, "with-token", false, "Read an access token from stdin, or ask for it on a terminal")
+	login.Flags().BoolVar(&noSetupGit, "no-setup-git", false, "Do not configure Git to use bh for the instance's HTTPS credentials")
 	login.Flags().StringVar(&sshKey, "ssh-key", "", "Sign requests with the SSH private key in `file`")
 	login.Flags().StringVar(&sshAgentPrincipal, "ssh-agent-principal", "", "Sign requests with the ssh-agent certificate of `principal`")
 	login.Flags().StringVar(&sshAgentKey, "ssh-agent-key", "", "Sign requests with the ssh-agent key of `fingerprint`")
