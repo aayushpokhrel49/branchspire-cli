@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,7 +22,7 @@ import (
 
 	"gitea.dev/cli/internal/clierr"
 	"gitea.dev/cli/internal/extensions"
-	"gitea.dev/cli/internal/services"
+	"gitea.dev/cli/internal/extensions/github"
 	"gitea.dev/cli/internal/terminal"
 	"gitea.dev/cli/internal/transport"
 	"gitea.dev/cli/internal/version"
@@ -29,12 +30,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Release metadata comes from the upstream Gitea-compatible API until BranchSpire CLI publishes
-// its own; the files themselves are downloaded from the BranchSpire CLI releases.
+// Release metadata and downloads come from the BranchSpire CLI GitHub releases.
 const (
-	releaseInstance     = "https://gitea.com"
-	releaseRepository   = "gitea/cli"
-	releaseDownloadURL  = "https://github.com/aayushpokhrel49/branchspire-cli/releases/download"
+	releaseOwner        = "aayushpokhrel49"
+	releaseName         = "branchspire-cli"
+	releasePageURL      = "https://github.com/" + releaseOwner + "/" + releaseName
+	releaseSource       = "github"
 	updateCheckInterval = 24 * time.Hour
 	updateCheckTimeout  = 10 * time.Second
 )
@@ -99,7 +100,7 @@ func (i installation) upgradeHint() string {
 	case installHomebrew:
 		return "To upgrade, run: brew upgrade branchspire-cli"
 	case installGo:
-		return "This build cannot upgrade itself; install a release from https://gitlab.com/aayushpokhrel49/branchspire-cli#installation"
+		return "This build cannot upgrade itself; install a release from " + releasePageURL + "#installation"
 	case installNix:
 		return "Upgrade it with Nix."
 	case installPackage:
@@ -114,7 +115,7 @@ func (i installation) notInstalledByScript() error {
 	case installHomebrew:
 		return errors.New("bh was installed with Homebrew; upgrade it with brew upgrade branchspire-cli")
 	case installGo:
-		return errors.New("bh was installed with go install and cannot upgrade itself; install a release from https://gitlab.com/aayushpokhrel49/branchspire-cli#installation")
+		return errors.New("bh was installed with go install and cannot upgrade itself; install a release from " + releasePageURL + "#installation")
 	case installNix:
 		return fmt.Errorf("bh at %s was installed with Nix; upgrade it with Nix", i.path)
 	case installPackage:
@@ -128,6 +129,7 @@ func (i installation) notInstalledByScript() error {
 // updateState is what bh last learned about its releases, so that it asks at most once a day
 // and tells about a new release at most once a day.
 type updateState struct {
+	Source     string    `json:"source,omitempty"`
 	CheckedAt  time.Time `json:"checked_at"`
 	Latest     string    `json:"latest,omitempty"`
 	URL        string    `json:"url,omitempty"`
@@ -144,7 +146,7 @@ func (a *application) updateStatePath() string {
 // GITEA_CLI_NO_UPDATE_NOTIFIER is set.
 func (a *application) notifiesUpdates(args []string) (installation, bool) {
 	getenv := a.deps.Getenv
-	if getenv == nil || a.deps.Client == nil || a.deps.DataDir == "" || !a.deps.Streams.OutTTY || !a.deps.Streams.ErrTTY {
+	if getenv == nil || a.deps.GitHub == nil || a.deps.DataDir == "" || !a.deps.Streams.OutTTY || !a.deps.Streams.ErrTTY {
 		return installation{}, false
 	}
 	for _, name := range []string{"GITEA_CLI_NO_UPDATE_NOTIFIER", "GITEA_CLI_EXTENSION", "CI", "BUILD_NUMBER", "RUN_ID"} {
@@ -161,25 +163,27 @@ func (a *application) notifiesUpdates(args []string) (installation, bool) {
 	return i, err == nil && i.kind != installSource
 }
 
-// checkForUpdate asks for the latest release in the background while the command runs, when the
-// last answer is a day old, and returns a function that tells about a newer release after a
-// command that succeeded. A command that ends first abandons the check, so it never waits for
-// it; the next one asks again. client is the undecorated client factory, since the command's
-// flags are parsed concurrently.
-func (a *application) checkForUpdate(ctx context.Context, args []string, client func(string, string, bool) *transport.Client) func(cmd *cobra.Command, succeeded bool) {
+// checkForUpdate asks GitHub for the latest release in the background while the command runs,
+// when the last answer is a day old, and returns a function that tells about a newer release
+// after a command that succeeded. A command that ends first abandons the check, so it never
+// waits for it; the next one asks again.
+func (a *application) checkForUpdate(ctx context.Context, args []string) func(cmd *cobra.Command, succeeded bool) {
 	i, ok := a.notifiesUpdates(args)
 	if !ok {
 		return func(*cobra.Command, bool) {}
 	}
 	var state updateState
 	if data, err := os.ReadFile(a.updateStatePath()); err == nil {
-		_ = json.Unmarshal(data, &state) // a broken file is checked again
+		var stored updateState
+		if json.Unmarshal(data, &stored) == nil && stored.Source == releaseSource {
+			state = stored
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	checked := make(chan updateState, 1)
 	if a.deps.Now().Sub(state.CheckedAt) >= updateCheckInterval {
 		go func() {
-			if latest, err := a.latestRelease(ctx, client); err == nil { // an offline bh must not complain about it
+			if latest, err := a.latestRelease(ctx); err == nil { // an offline bh must not complain about it
 				latest.NotifiedAt = state.NotifiedAt
 				checked <- latest
 			}
@@ -202,14 +206,41 @@ func (a *application) checkForUpdate(ctx context.Context, args []string, client 
 	}
 }
 
-func (a *application) latestRelease(ctx context.Context, client func(string, string, bool) *transport.Client) (updateState, error) {
-	release, err := (services.Releases{Client: client(releaseInstance, "", false).WithResponseTimeout(updateCheckTimeout), Repository: releaseRepository}).Latest(ctx)
+func (a *application) githubClient(timeout time.Duration) (github.Client, error) {
+	if a.deps.GitHub == nil {
+		return github.Client{}, errors.New("GitHub releases are not configured")
+	}
+	client := a.deps.GitHub()
+	if client.HTTP == nil {
+		client.HTTP = &http.Client{Timeout: timeout}
+	} else {
+		httpClient := *client.HTTP
+		httpClient.Timeout = timeout
+		client.HTTP = &httpClient
+	}
+	return client, nil
+}
+
+func (a *application) githubRelease(ctx context.Context, tag string, timeout time.Duration) (github.Release, error) {
+	client, err := a.githubClient(timeout)
+	if err != nil {
+		return github.Release{}, err
+	}
+	return client.Release(ctx, releaseOwner, releaseName, tag)
+}
+
+func (a *application) latestRelease(ctx context.Context) (updateState, error) {
+	release, err := a.githubRelease(ctx, "", updateCheckTimeout)
 	if err != nil {
 		return updateState{}, err
 	}
-	state := updateState{CheckedAt: a.deps.Now(), Latest: strings.TrimPrefix(release.Tag, "v"), URL: release.URL}
-	if release.PublishedAt != nil {
-		state.Published, _ = time.Parse(time.RFC3339, *release.PublishedAt)
+	url := release.HTMLURL
+	if url == "" {
+		url = releasePageURL + "/releases/tag/" + release.Tag
+	}
+	state := updateState{Source: releaseSource, CheckedAt: a.deps.Now(), Latest: strings.TrimPrefix(release.Tag, "v"), URL: url}
+	if release.PublishedAt != "" {
+		state.Published, _ = time.Parse(time.RFC3339, release.PublishedAt)
 	}
 	return state, nil
 }
@@ -312,11 +343,12 @@ func (a *application) upgrade(cmd *cobra.Command, want string, nightly, dryRun, 
 	_ = os.Remove(i.path + ".old") // left behind by an upgrade on Windows, which cannot remove a running executable
 	current := version.Current()
 	label := want
+	var release github.Release
 	switch {
 	case nightly:
 		want, label = "main-nightly", "the latest nightly build"
 	case want == "":
-		release, err := (services.Releases{Client: a.deps.Client(releaseInstance, "", false).WithResponseTimeout(a.responseTimeout()), Repository: releaseRepository}).Latest(ctx)
+		release, err = a.githubRelease(ctx, "", a.responseTimeout())
 		if err != nil {
 			return fmt.Errorf("find the latest bh release: %w", err)
 		}
@@ -338,11 +370,48 @@ func (a *application) upgrade(cmd *cobra.Command, want string, nightly, dryRun, 
 		return err
 	}
 	file := "branchspire-cli-" + want + "-" + platform
-	base := strings.TrimRight(cmp.Or(a.deps.Getenv("GITEA_CLI_DOWNLOAD_URL"), releaseDownloadURL), "/")
-	client := a.deps.Client(base, "", false).WithResponseTimeout(a.responseTimeout())
-	digest, err := publishedChecksum(ctx, client, base+"/"+want+"/"+file+".sha256", file)
-	if err != nil {
-		return err
+	var digest string
+	var open func(context.Context) (io.ReadCloser, error)
+	if base := strings.TrimRight(a.deps.Getenv("GITEA_CLI_DOWNLOAD_URL"), "/"); base != "" {
+		client := a.deps.Client(base, "", false).WithResponseTimeout(a.responseTimeout())
+		url := base + "/" + want + "/" + file
+		digest, err = publishedChecksum(ctx, client, url+".sha256", file)
+		if err != nil {
+			return err
+		}
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			response, err := client.Download(ctx, url)
+			if err != nil {
+				return nil, err
+			}
+			return response.Body, nil
+		}
+	} else {
+		tag := "v" + want
+		if nightly {
+			tag = want
+		}
+		if release.Tag == "" {
+			release, err = a.githubRelease(ctx, tag, a.responseTimeout())
+			if err != nil {
+				return fmt.Errorf("find bh release %s: %w", label, err)
+			}
+		}
+		client, err := a.githubClient(a.responseTimeout())
+		if err != nil {
+			return err
+		}
+		asset, ok := findReleaseAsset(release, file)
+		if !ok {
+			return fmt.Errorf("release %s has no build for %s (%s); see %s", release.Tag, platform, file, releasePageURL+"/releases")
+		}
+		digest, err = releaseChecksum(ctx, client, release, asset, file)
+		if err != nil {
+			return err
+		}
+		open = func(ctx context.Context) (io.ReadCloser, error) {
+			return client.Download(ctx, asset)
+		}
 	}
 	if installed, err := extensions.FileSHA256(i.path); err == nil && installed == digest && !force {
 		a.done(cmd, "bh is up to date (%s)", label)
@@ -355,7 +424,7 @@ func (a *application) upgrade(cmd *cobra.Command, want string, nightly, dryRun, 
 	if err := a.confirmAction(cmd, terminal.Confirmation{Prompt: fmt.Sprintf("Upgrade bh from %s to %s?", current, label), DefaultYes: true, NonTTY: "upgrade bh"}); err != nil {
 		return err
 	}
-	staged, err := downloadRelease(ctx, client, base+"/"+want+"/"+file, file, digest, i.path)
+	staged, err := downloadRelease(ctx, open, file, digest, i.path)
 	if err != nil {
 		return err
 	}
@@ -381,7 +450,7 @@ func releasePlatform(goos, goarch string) (string, error) {
 			}
 		}
 		if arm == "" {
-			return "", errors.New("cannot tell which ARM version bh was built for; download it from " + releaseDownloadURL)
+			return "", errors.New("cannot tell which ARM version bh was built for; download it from " + releasePageURL + "/releases")
 		}
 		platform += "-" + arm
 	}
@@ -405,20 +474,54 @@ func publishedChecksum(ctx context.Context, client *transport.Client, url, file 
 	return digest, nil
 }
 
+func findReleaseAsset(release github.Release, name string) (github.Asset, bool) {
+	for _, asset := range release.Assets {
+		if asset.Name == name {
+			return asset, true
+		}
+	}
+	return github.Asset{}, false
+}
+
+// releaseChecksum returns the SHA-256 GitHub recorded for asset, or reads it from the release's
+// checksum files when the API did not record one.
+func releaseChecksum(ctx context.Context, client github.Client, release github.Release, asset github.Asset, file string) (string, error) {
+	if digest := asset.SHA256(); digest != "" {
+		return digest, nil
+	}
+	for _, name := range []string{file + ".sha256", extensions.ChecksumsAsset} {
+		checksum, ok := findReleaseAsset(release, name)
+		if !ok {
+			continue
+		}
+		body, err := client.Download(ctx, checksum)
+		if err != nil {
+			return "", fmt.Errorf("download the checksum of %s: %w", file, err)
+		}
+		digest, err := extensions.ChecksumFor(body, file)
+		_ = body.Close()
+		if err != nil {
+			return "", fmt.Errorf("read the checksum of %s: %w", file, err)
+		}
+		return digest, nil
+	}
+	return "", fmt.Errorf("release %s has no SHA-256 checksum for %s", release.Tag, file)
+}
+
 // downloadRelease downloads file next to executable, so that it can replace it by renaming, and
 // returns its path once its SHA-256 matches digest.
-func downloadRelease(ctx context.Context, client *transport.Client, url, file, digest, executable string) (string, error) {
-	response, err := client.Download(ctx, url)
+func downloadRelease(ctx context.Context, open func(context.Context) (io.ReadCloser, error), file, digest, executable string) (string, error) {
+	body, err := open(ctx)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", file, err)
 	}
-	defer response.Body.Close()
+	defer body.Close()
 	out, err := os.CreateTemp(filepath.Dir(executable), ".bh-upgrade-*"+filepath.Ext(executable))
 	if err != nil {
 		return "", fmt.Errorf("cannot write to %s, which holds bh: %w", filepath.Dir(executable), err)
 	}
 	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(response.Body, extensions.MaxAssetSize+1))
+	written, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(body, extensions.MaxAssetSize+1))
 	err = cmp.Or(err, out.Chmod(0o755), out.Close())
 	switch got := hex.EncodeToString(hash.Sum(nil)); {
 	case err != nil:

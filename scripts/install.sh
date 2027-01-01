@@ -5,8 +5,8 @@
 # install.sh downloads the bh binary for this system from the BranchSpire CLI releases, verifies
 # its SHA-256 checksum and installs it.
 #
-#   curl -fsSL https://gitlab.com/aayushpokhrel49/branchspire-cli/-/raw/main/scripts/install.sh | sh
-#   curl -fsSL https://gitlab.com/aayushpokhrel49/branchspire-cli/-/raw/main/scripts/install.sh | sh -s -- --nightly
+#   curl -fsSL https://raw.githubusercontent.com/aayushpokhrel49/branchspire-cli/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/aayushpokhrel49/branchspire-cli/main/scripts/install.sh | sh -s -- --nightly
 #
 # --nightly installs the latest build of the main branch instead of a release; --version VERSION
 # installs that version.
@@ -19,8 +19,9 @@
 
 set -eu
 
-download_url=${GITEA_CLI_DOWNLOAD_URL:-https://github.com/aayushpokhrel49/branchspire-cli/releases/download}
-releases_api=https://gitlab.com/api/v4/projects/aayushpokhrel49%2Fbranchspire-cli/releases/latest
+custom_download_url=${GITEA_CLI_DOWNLOAD_URL:-}
+download_url=${custom_download_url:-https://github.com/aayushpokhrel49/branchspire-cli/releases/download}
+releases_api=https://api.github.com/repos/aayushpokhrel49/branchspire-cli/releases/latest
 
 fail() {
   echo "install.sh: $*" >&2
@@ -64,7 +65,7 @@ platform() {
 
 latest_version() {
   fetch "$releases_api" "$work/release.json" || fail "cannot read the latest release; set GITEA_CLI_VERSION"
-  version=$(sed -n 's/.*"tag_name":"v\{0,1\}\([^"]*\)".*/\1/p' "$work/release.json")
+  version=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' "$work/release.json")
   [ -n "$version" ] || fail "cannot read the latest release; set GITEA_CLI_VERSION"
   echo "$version"
 }
@@ -112,16 +113,28 @@ version=${requested:-$(latest_version)}
 version=${version#v}
 # Nightly builds of the main branch are published as version main-nightly.
 [ "$version" != nightly ] || version=main-nightly
+release_dir=$version
+# GitHub release tags carry a v prefix; nightly releases use the branch tag itself.
+if [ -z "$custom_download_url" ] && [ "$version" != main-nightly ]; then
+  release_dir="v$version"
+fi
 file="branchspire-cli-$version-$(platform)"
 # The compressed file is smaller; without xz, the plain binary is downloaded instead.
 if command -v xz >/dev/null 2>&1; then
   file="$file.xz"
 fi
+url="$download_url/$release_dir/$file"
 
 echo "Downloading bh $version ($file)"
-fetch "$download_url/$version/$file" "$work/$file" || fail "cannot download $download_url/$version/$file"
-fetch "$download_url/$version/$file.sha256" "$work/$file.sha256" || fail "cannot download the checksum of $file"
-expected=$(cut -d' ' -f1 "$work/$file.sha256")
+fetch "$url" "$work/$file" || fail "cannot download $url"
+if fetch "$download_url/$release_dir/checksums.txt" "$work/checksums.txt"; then
+  expected=$(awk -v file="$file" '$2 == file { print $1; exit }' "$work/checksums.txt")
+  [ -n "$expected" ] || fail "checksums.txt does not list $file"
+else
+  fetch "$url.sha256" "$work/$file.sha256" || fail "cannot download the checksum of $file"
+  expected=$(cut -d' ' -f1 "$work/$file.sha256")
+  [ -n "$expected" ] || fail "cannot read the checksum of $file"
+fi
 [ "$(digest "$work/$file")" = "$expected" ] || fail "checksum mismatch for $file; not installing"
 
 binary="$work/bh"

@@ -18,10 +18,10 @@ func TestFormatDescribesTheBuild(t *testing.T) {
 		info                *debug.BuildInfo
 		want                string
 	}{
-		{"release", "1.0.0", "", stamped, "bh version 1.0.0 (2026-10-01)\nhttps://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.0.0\nbuilt with go1.27.2"},
-		{"release candidate with tags", "1.1.0-rc1", "sqlite netgo", nil, "bh version 1.1.0-rc1\nhttps://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.1.0-rc1\nbuilt with go1.27.2 (tags: sqlite, netgo)"},
+		{"release", "1.0.0", "", stamped, "bh version 1.0.0 (2026-10-01)\nhttps://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.0.0\nbuilt with go1.27.2"},
+		{"release candidate with tags", "1.1.0-rc1", "sqlite netgo", nil, "bh version 1.1.0-rc1\nhttps://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.1.0-rc1\nbuilt with go1.27.2 (tags: sqlite, netgo)"},
 		{"between releases", "0.16.0+12-gabcdef", "", stamped, "bh version 0.16.0+12-gabcdef (2026-10-01)\nbuilt with go1.27.2"},
-		{"go install", "development", "", &debug.BuildInfo{Main: debug.Module{Version: "v1.0.1"}}, "bh version 1.0.1\nhttps://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.0.1\nbuilt with go1.27.2"},
+		{"go install", "development", "", &debug.BuildInfo{Main: debug.Module{Version: "v1.0.1"}}, "bh version 1.0.1\nhttps://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.0.1\nbuilt with go1.27.2"},
 		{"local build", "development", "", &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, "bh version development\nbuilt with go1.27.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,5 +44,5 @@ func TestFormatAndCurrentUseTheStamp(t *testing.T) {
 	t.Cleanup(func() { Version, Tags = version, tags })
 	Version, Tags = "1.2.3", "netgo"
 	require.Equal(t, "1.2.3", Current())
-	require.Equal(t, "bh version 1.2.3\nhttps://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.2.3\nbuilt with "+runtime.Version()+" (tags: netgo)", Format())
+	require.Equal(t, "bh version 1.2.3\nhttps://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.2.3\nbuilt with "+runtime.Version()+" (tags: netgo)", Format())
 }

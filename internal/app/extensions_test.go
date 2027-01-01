@@ -968,7 +968,7 @@ func TestExtensionCreateReleaseWorkflowPublishesFromAFreshRunner(t *testing.T) {
 	}
 	install, command, ok := strings.Cut(strings.TrimSpace(step.Run), "\n")
 	require.True(t, ok, step.Run)
-	assert.Equal(t, "curl -fsSL https://gitlab.com/aayushpokhrel49/branchspire-cli/-/raw/main/scripts/install.sh | GITEA_CLI_INSTALL_DIR=.bh sh", install)
+	assert.Equal(t, "curl -fsSL https://raw.githubusercontent.com/aayushpokhrel49/branchspire-cli/main/scripts/install.sh | GITEA_CLI_INSTALL_DIR=.bh sh", install)
 	command, ok = strings.CutPrefix(command, ".bh/bh ")
 	require.True(t, ok, step.Run)
 	var args []string

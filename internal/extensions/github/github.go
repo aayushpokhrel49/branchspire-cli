@@ -60,8 +60,10 @@ type Repository struct {
 
 // Release is a GitHub release.
 type Release struct {
-	Tag    string  `json:"tag_name"`
-	Assets []Asset `json:"assets"`
+	Tag         string  `json:"tag_name"`
+	HTMLURL     string  `json:"html_url"`
+	PublishedAt string  `json:"published_at"`
+	Assets      []Asset `json:"assets"`
 }
 
 // Asset is a GitHub release asset.

@@ -3,6 +3,7 @@ name: Nightly build
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
 
 concurrency:
   group: nightly-${{ github.ref }}
@@ -13,9 +14,11 @@ permissions:
 
 jobs:
   goreleaser:
-    name: Build nightly artifacts
+    name: Publish nightly build
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -31,3 +34,16 @@ jobs:
         with:
           version: "~> v2"
           args: release --snapshot --clean
+      - name: Publish main-nightly release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view main-nightly >/dev/null 2>&1; then
+            gh release create main-nightly --prerelease --title "Nightly" --notes "Latest build of main"
+          fi
+          gh release upload main-nightly --clobber \
+            dist/branchspire-cli-* \
+            dist/branchspire-cli_* \
+            dist/checksums.txt \
+            branchspire-cli-*-docs.tar.xz \
+            branchspire-cli-*-docs.tar.xz.sha256

@@ -71,7 +71,7 @@ jobs:
           GITEA_CLI_REPO: ${{ github.repository }}
           GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fsSL https://gitlab.com/aayushpokhrel49/branchspire-cli/-/raw/main/scripts/install.sh | GITEA_CLI_INSTALL_DIR=.bh sh
+          curl -fsSL https://raw.githubusercontent.com/aayushpokhrel49/branchspire-cli/main/scripts/install.sh | GITEA_CLI_INSTALL_DIR=.bh sh
           .bh/bh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME"
 `
 
@@ -137,7 +137,7 @@ $ bh extension create hello --precompiled=go`,
 			if precompiled == "go" {
 				build = "go build && "
 			}
-			a.done(cmd, "Created extension %s in %s; try it with: cd %s && %sgt extension install .", name, dir, dir, build)
+			a.done(cmd, "Created extension %s in %s; try it with: cd %s && %sbh extension install .", name, dir, dir, build)
 			return nil
 		},
 	}

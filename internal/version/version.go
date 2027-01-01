@@ -32,7 +32,7 @@ func IsRelease(version string) bool { return release.MatchString(version) }
 // release, and the Go version and build tags:
 //
 //	bh version 1.0.0 (2026-10-01)
-//	https://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.0.0
+//	https://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v1.0.0
 //	built with go1.27.2
 func Format() string {
 	info, _ := debug.ReadBuildInfo()
@@ -73,7 +73,7 @@ func format(version, tags, goVersion string, info *debug.BuildInfo) string {
 	}
 	text := "bh version " + version + date + "\n"
 	if IsRelease(version) {
-		text += "https://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v" + version + "\n"
+		text += "https://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v" + version + "\n"
 	}
 	text += "built with " + goVersion
 	if tags = strings.Join(strings.Fields(tags), ", "); tags != "" {

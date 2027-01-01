@@ -137,16 +137,16 @@ checksum:
       - glob: ./**.xz
 
 snapshot:
-  version_template: "{{ .Branch }}-devel"
+  version_template: "{{ .Branch }}-nightly"
 
 release:
   prerelease: auto
-  # Includes per-platform binary .xz artifacts and the docs archive
+  # Includes per-platform binary .xz artifacts, their .sha256 sidecars and the docs archive
   # branchspire-cli-<version>-docs.tar.xz (references, man pages, bash/zsh/fish/powershell
   # completions) produced by the before.hooks docs-archive step.
   extra_files:
     - glob: ./**.xz
-    - glob: ./**.xz.sha256
+    - glob: ./**.sha256
 
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 # vim: set ts=2 sw=2 tw=0 fo=cnqoj

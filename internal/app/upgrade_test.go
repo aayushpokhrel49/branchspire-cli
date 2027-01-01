@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"gitea.dev/cli/internal/transport"
+	"gitea.dev/cli/internal/extensions/github"
 	"gitea.dev/cli/internal/version"
 
 	"github.com/stretchr/testify/require"
@@ -42,27 +42,32 @@ func TestDetectInstallation(t *testing.T) {
 	}
 }
 
-// releaseServer serves bh's latest release v0.3.0, counting the requests for it, and its build
-// for this system, whose checksum file lists digest, or the build's own digest when digest is
-// empty. other serves the remaining requests.
+// releaseServer serves bh's latest GitHub release v0.3.0, counting the requests for it, and its
+// build for this system, whose recorded digest is digest, or the build's own digest when digest
+// is empty. It also serves the build from GITEA_CLI_DOWNLOAD_URL, with its .sha256 sidecar. other
+// serves the remaining requests.
 func releaseServer(t *testing.T, build []byte, digest string, requests *atomic.Int32, other http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	platform, err := releasePlatform(runtime.GOOS, runtime.GOARCH)
 	require.NoError(t, err)
-	file := "/branchspire-cli/0.3.0/branchspire-cli-0.3.0-" + platform
+	assetName := "branchspire-cli-0.3.0-" + platform
+	overridePath := "/branchspire-cli/0.3.0/" + assetName
 	if digest == "" {
 		sum := sha256.Sum256(build)
 		digest = hex.EncodeToString(sum[:])
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v1/repos/gitea/cli/releases/latest":
+		case "/repos/" + releaseOwner + "/" + releaseName + "/releases/latest":
 			requests.Add(1)
-			_, _ = fmt.Fprintf(w, `{"tag_name":"v0.3.0","html_url":"https://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v0.3.0","published_at":%q}`, time.Now().Add(-48*time.Hour).Format(time.RFC3339))
-		case file:
+			downloadURL := "http://" + r.Host + "/download/v0.3.0/" + assetName
+			_, _ = fmt.Fprintf(w, `{"tag_name":"v0.3.0","html_url":"https://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v0.3.0","published_at":%q,"assets":[{"name":%q,"browser_download_url":%q,"digest":"sha256:%s"}]}`, time.Now().Add(-48*time.Hour).Format(time.RFC3339), assetName, downloadURL, digest)
+		case "/download/v0.3.0/" + assetName:
 			_, _ = w.Write(build)
-		case file + ".sha256":
-			_, _ = fmt.Fprintf(w, "%s  %s\n", digest, filepath.Base(file))
+		case overridePath:
+			_, _ = w.Write(build)
+		case overridePath + ".sha256":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", digest, assetName)
 		default:
 			if other == nil {
 				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -84,11 +89,8 @@ func releaseDeps(t *testing.T, server *httptest.Server, env map[string]string) (
 	deps, _, _ := testDeps(t)
 	deps.Executable = func() (string, error) { return executable, nil }
 	deps.Getenv = envFunc(env)
-	deps.Client = func(instance, token string, insecure bool) *transport.Client {
-		if instance == releaseInstance {
-			instance = server.URL
-		}
-		return transport.New(instance, token, insecure)
+	deps.GitHub = func() github.Client {
+		return github.Client{API: server.URL, HTTP: server.Client()}
 	}
 	return deps, executable
 }
@@ -99,14 +101,24 @@ func TestUpgrade(t *testing.T) {
 		server := releaseServer(t, []byte("bh 0.3.0"), "", &requests, nil)
 		defer server.Close()
 		deps, executable := releaseDeps(t, server, nil)
-		deps.Getenv = envFunc(map[string]string{"GITEA_CLI_DOWNLOAD_URL": server.URL + "/branchspire-cli"})
 		require.NoError(t, Execute(context.Background(), deps, []string{"upgrade", "--yes"}))
+		require.Equal(t, int32(1), requests.Load())
 		data, err := os.ReadFile(executable)
 		require.NoError(t, err)
 		require.Equal(t, "bh 0.3.0", string(data))
 		entries, err := os.ReadDir(filepath.Dir(executable))
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
+	})
+	t.Run("uses GITEA_CLI_DOWNLOAD_URL when set", func(t *testing.T) {
+		var requests atomic.Int32
+		server := releaseServer(t, []byte("bh 0.3.0"), "", &requests, nil)
+		defer server.Close()
+		deps, executable := releaseDeps(t, server, map[string]string{"GITEA_CLI_DOWNLOAD_URL": server.URL + "/branchspire-cli"})
+		require.NoError(t, Execute(context.Background(), deps, []string{"upgrade", "--yes"}))
+		data, err := os.ReadFile(executable)
+		require.NoError(t, err)
+		require.Equal(t, "bh 0.3.0", string(data))
 	})
 	t.Run("takes a nightly build from the directory that the CDN does not cache for long", func(t *testing.T) {
 		platform, err := releasePlatform(runtime.GOOS, runtime.GOARCH)
@@ -146,7 +158,6 @@ func TestUpgrade(t *testing.T) {
 		server := releaseServer(t, []byte("bh 0.3.0"), hex.EncodeToString(make([]byte, 32)), &requests, nil)
 		defer server.Close()
 		deps, executable := releaseDeps(t, server, nil)
-		deps.Getenv = envFunc(map[string]string{"GITEA_CLI_DOWNLOAD_URL": server.URL + "/branchspire-cli"})
 		err := Execute(context.Background(), deps, []string{"upgrade", "--yes"})
 		require.ErrorContains(t, err, "but its checksum file lists 0000")
 		data, err := os.ReadFile(executable)
@@ -168,6 +179,25 @@ func TestUpgrade(t *testing.T) {
 	})
 }
 
+func TestReleaseChecksumFallsBackToChecksumsFile(t *testing.T) {
+	file := "branchspire-cli-0.3.0-linux-amd64"
+	digest := hex.EncodeToString(make([]byte, 32))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/checksums.txt" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "%s  %s\n", digest, file)
+	}))
+	defer server.Close()
+	client := github.Client{API: server.URL, HTTP: server.Client()}
+	asset := github.Asset{Name: file, URL: server.URL + "/asset"}
+	release := github.Release{Tag: "v0.3.0", Assets: []github.Asset{asset, {Name: "checksums.txt", URL: server.URL + "/checksums.txt"}}}
+	got, err := releaseChecksum(context.Background(), client, release, asset, file)
+	require.NoError(t, err)
+	require.Equal(t, digest, got)
+}
+
 func TestUpdateNotifier(t *testing.T) {
 	var requests atomic.Int32
 	server := releaseServer(t, nil, "", &requests, nil)
@@ -178,14 +208,14 @@ func TestUpdateNotifier(t *testing.T) {
 	deps.Streams.ErrOut = diagnostics
 
 	_, a := newRoot(deps)
-	state, err := a.latestRelease(context.Background(), deps.Client)
+	state, err := a.latestRelease(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, "0.3.0", state.Latest)
 	require.Equal(t, int32(1), requests.Load())
 	require.NoError(t, a.saveUpdateState(state))
 
 	require.NoError(t, Execute(context.Background(), deps, []string{"version"}))
-	require.Equal(t, "\nA new release of bh is available: 0.2.0 → 0.3.0\nTo upgrade, run: bh upgrade\nhttps://gitlab.com/aayushpokhrel49/branchspire-cli/releases/tag/v0.3.0\n", withoutANSI(diagnostics.String()))
+	require.Equal(t, "\nA new release of bh is available: 0.2.0 → 0.3.0\nTo upgrade, run: bh upgrade\nhttps://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v0.3.0\n", withoutANSI(diagnostics.String()))
 
 	diagnostics.Reset()
 	require.NoError(t, Execute(context.Background(), deps, []string{"version"}))

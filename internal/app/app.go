@@ -572,7 +572,7 @@ func Execute(ctx context.Context, deps Dependencies, args []string) error {
 		}
 	}
 	root.SetArgs(args)
-	notifyUpdate := a.checkForUpdate(ctx, args, deps.Client)
+	notifyUpdate := a.checkForUpdate(ctx, args)
 	cmd, err := root.ExecuteContextC(ctx)
 	if a.dryRunHeld != nil {
 		a.deps.Streams.Out = deps.Streams.Out

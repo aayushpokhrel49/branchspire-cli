@@ -4,8 +4,8 @@
 # install.ps1 downloads bh.exe for this system from the BranchSpire CLI releases, verifies its
 # SHA-256 checksum, installs it and adds its directory to the user's PATH.
 #
-#   irm https://gitlab.com/aayushpokhrel49/branchspire-cli/-/raw/main/scripts/install.ps1 | iex
-#   $env:GITEA_CLI_VERSION = "nightly"; irm https://gitlab.com/aayushpokhrel49/branchspire-cli/-/raw/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/aayushpokhrel49/branchspire-cli/main/scripts/install.ps1 | iex
+#   $env:GITEA_CLI_VERSION = "nightly"; irm https://raw.githubusercontent.com/aayushpokhrel49/branchspire-cli/main/scripts/install.ps1 | iex
 #
 # Environment variables:
 #   GITEA_CLI_VERSION       version to install, such as 1.0.0, or nightly for the latest build of
@@ -16,13 +16,14 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$downloadUrl = if ($env:GITEA_CLI_DOWNLOAD_URL) { $env:GITEA_CLI_DOWNLOAD_URL } else { 'https://github.com/aayushpokhrel49/branchspire-cli/releases/download' }
+$customDownloadUrl = $env:GITEA_CLI_DOWNLOAD_URL
+$downloadUrl = if ($customDownloadUrl) { $customDownloadUrl.TrimEnd('/') } else { 'https://github.com/aayushpokhrel49/branchspire-cli/releases/download' }
 $installDir = if ($env:GITEA_CLI_INSTALL_DIR) { $env:GITEA_CLI_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\branchspire-cli' }
 
 $version = $env:GITEA_CLI_VERSION
 if (-not $version) {
     try {
-        $version = (Invoke-RestMethod 'https://gitlab.com/api/v4/projects/aayushpokhrel49%2Fbranchspire-cli/releases/latest').tag_name
+        $version = (Invoke-RestMethod -Uri 'https://api.github.com/repos/aayushpokhrel49/branchspire-cli/releases/latest' -Headers @{ 'User-Agent' = 'bh-install' }).tag_name
     } catch {
         throw "cannot read the latest release; set GITEA_CLI_VERSION"
     }
@@ -30,6 +31,9 @@ if (-not $version) {
 $version = $version -replace '^v', ''
 # Nightly builds of the main branch are published as version main-nightly.
 if ($version -eq 'nightly') { $version = 'main-nightly' }
+$releaseDir = $version
+# GitHub release tags carry a v prefix; nightly releases use the branch tag itself.
+if (-not $customDownloadUrl -and $version -ne 'main-nightly') { $releaseDir = "v$version" }
 
 $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { 'amd64' }
@@ -42,9 +46,12 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Write-Host "Downloading bh $version ($file)"
     $binary = Join-Path $work $file
-    Invoke-WebRequest -UseBasicParsing -Uri "$downloadUrl/$version/$file" -OutFile $binary
-    Invoke-WebRequest -UseBasicParsing -Uri "$downloadUrl/$version/$file.sha256" -OutFile "$binary.sha256"
-    $expected = ((Get-Content -Raw "$binary.sha256") -split '\s+')[0]
+    Invoke-WebRequest -UseBasicParsing -Uri "$downloadUrl/$releaseDir/$file" -OutFile $binary
+    $checksums = Join-Path $work 'checksums.txt'
+    Invoke-WebRequest -UseBasicParsing -Uri "$downloadUrl/$releaseDir/checksums.txt" -OutFile $checksums
+    $checksumLine = Get-Content $checksums | Where-Object { ($_ -split '\s+')[1] -eq $file } | Select-Object -First 1
+    if (-not $checksumLine) { throw "checksums.txt does not list $file" }
+    $expected = ($checksumLine -split '\s+')[0]
     if ((Get-FileHash -Algorithm SHA256 $binary).Hash -ne $expected.ToUpperInvariant()) {
         throw "checksum mismatch for $file; not installing"
     }
