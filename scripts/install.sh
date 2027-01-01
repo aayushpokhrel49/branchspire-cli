@@ -21,7 +21,7 @@ set -eu
 
 custom_download_url=${GITEA_CLI_DOWNLOAD_URL:-}
 download_url=${custom_download_url:-https://github.com/aayushpokhrel49/branchspire-cli/releases/download}
-releases_api=https://api.github.com/repos/aayushpokhrel49/branchspire-cli/releases/latest
+releases_latest=https://github.com/aayushpokhrel49/branchspire-cli/releases/latest
 
 fail() {
   echo "install.sh: $*" >&2
@@ -64,8 +64,8 @@ platform() {
 }
 
 latest_version() {
-  fetch "$releases_api" "$work/release.json" || fail "cannot read the latest release; set GITEA_CLI_VERSION"
-  version=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' "$work/release.json")
+  fetch "$releases_latest" "$work/release.html" || fail "cannot read the latest release; set GITEA_CLI_VERSION"
+  version=$(sed -n 's|.*<meta property="og:url" content="[^"]*/releases/tag/v\{0,1\}\([^"]*\)".*|\1|p' "$work/release.html" | head -n 1)
   [ -n "$version" ] || fail "cannot read the latest release; set GITEA_CLI_VERSION"
   echo "$version"
 }

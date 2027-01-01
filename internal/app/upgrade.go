@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -133,7 +134,6 @@ type updateState struct {
 	CheckedAt  time.Time `json:"checked_at"`
 	Latest     string    `json:"latest,omitempty"`
 	URL        string    `json:"url,omitempty"`
-	Published  time.Time `json:"published_at,omitzero"`
 	NotifiedAt time.Time `json:"notified_at,omitzero"`
 }
 
@@ -221,28 +221,60 @@ func (a *application) githubClient(timeout time.Duration) (github.Client, error)
 	return client, nil
 }
 
-func (a *application) githubRelease(ctx context.Context, tag string, timeout time.Duration) (github.Release, error) {
+func releaseSite(client github.Client) string {
+	web := strings.TrimRight(client.Web, "/")
+	if web == "" {
+		web = github.Host
+	}
+	return web + "/" + releaseOwner + "/" + releaseName
+}
+
+func (a *application) latestReleaseTag(ctx context.Context, timeout time.Duration) (string, error) {
 	client, err := a.githubClient(timeout)
 	if err != nil {
-		return github.Release{}, err
+		return "", err
 	}
-	return client.Release(ctx, releaseOwner, releaseName, tag)
+	latest := releaseSite(client) + "/releases/latest"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, latest, nil)
+	if err != nil {
+		return "", err
+	}
+	httpClient := *client.HTTP
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusMultipleChoices || response.StatusCode >= http.StatusBadRequest {
+		return "", fmt.Errorf("GitHub answered %s for %s", response.Status, latest)
+	}
+	return releaseTagFromLocation(response.Header.Get("Location"))
+}
+
+func releaseTagFromLocation(location string) (string, error) {
+	u, err := url.Parse(location)
+	if err != nil {
+		return "", fmt.Errorf("GitHub returned an invalid latest-release redirect %q", terminal.SafeLine(location))
+	}
+	const marker = "/releases/tag/"
+	i := strings.Index(u.Path, marker)
+	if i < 0 {
+		return "", fmt.Errorf("GitHub redirected to %q instead of a release", terminal.SafeLine(location))
+	}
+	tag, err := url.PathUnescape(strings.TrimSuffix(u.Path[i+len(marker):], "/"))
+	if err != nil || tag == "" {
+		return "", fmt.Errorf("GitHub redirected to %q instead of a release", terminal.SafeLine(location))
+	}
+	return tag, nil
 }
 
 func (a *application) latestRelease(ctx context.Context) (updateState, error) {
-	release, err := a.githubRelease(ctx, "", updateCheckTimeout)
+	tag, err := a.latestReleaseTag(ctx, updateCheckTimeout)
 	if err != nil {
 		return updateState{}, err
 	}
-	url := release.HTMLURL
-	if url == "" {
-		url = releasePageURL + "/releases/tag/" + release.Tag
-	}
-	state := updateState{Source: releaseSource, CheckedAt: a.deps.Now(), Latest: strings.TrimPrefix(release.Tag, "v"), URL: url}
-	if release.PublishedAt != "" {
-		state.Published, _ = time.Parse(time.RFC3339, release.PublishedAt)
-	}
-	return state, nil
+	return updateState{Source: releaseSource, CheckedAt: a.deps.Now(), Latest: strings.TrimPrefix(tag, "v"), URL: releasePageURL + "/releases/tag/" + tag}, nil
 }
 
 func (a *application) saveUpdateState(state updateState) error {
@@ -256,8 +288,8 @@ func (a *application) saveUpdateState(state updateState) error {
 	return os.WriteFile(a.updateStatePath(), data, 0o600)
 }
 
-// notifyUpdate tells about a newer release than this bh, unless it did within a day, cmd was bh
-// upgrade, or Homebrew may not have the release yet. It reports whether it told.
+// notifyUpdate tells about a newer release than this bh, unless it did within a day or cmd was
+// bh upgrade. It reports whether it told.
 func (a *application) notifyUpdate(cmd *cobra.Command, i installation, state updateState) bool {
 	now := a.deps.Now()
 	switch {
@@ -267,8 +299,6 @@ func (a *application) notifyUpdate(cmd *cobra.Command, i installation, state upd
 		return false
 	case cmd == nil || cmd.Name() == "upgrade" && !cmd.Parent().HasParent():
 		return false
-	case i.kind == installHomebrew && now.Sub(state.Published) < updateCheckInterval:
-		return false // the formula is bumped some time after the release
 	}
 	color := a.errColorEnabled()
 	out := a.deps.Streams.ErrOut
@@ -343,18 +373,18 @@ func (a *application) upgrade(cmd *cobra.Command, want string, nightly, dryRun, 
 	_ = os.Remove(i.path + ".old") // left behind by an upgrade on Windows, which cannot remove a running executable
 	current := version.Current()
 	label := want
-	var release github.Release
+	var releaseTag string
 	switch {
 	case nightly:
 		want, label = "main-nightly", "the latest nightly build"
 	case want == "":
-		release, err = a.githubRelease(ctx, "", a.responseTimeout())
+		releaseTag, err = a.latestReleaseTag(ctx, a.responseTimeout())
 		if err != nil {
 			return fmt.Errorf("find the latest bh release: %w", err)
 		}
-		want = strings.TrimPrefix(release.Tag, "v")
+		want = strings.TrimPrefix(releaseTag, "v")
 		if !version.IsRelease(want) {
-			return fmt.Errorf("the latest bh release has the invalid tag %q", terminal.SafeLine(release.Tag))
+			return fmt.Errorf("the latest bh release has the invalid tag %q", terminal.SafeLine(releaseTag))
 		}
 		label = want
 		if !force && !extensions.Older(current, want) {
@@ -387,28 +417,23 @@ func (a *application) upgrade(cmd *cobra.Command, want string, nightly, dryRun, 
 			return response.Body, nil
 		}
 	} else {
-		tag := "v" + want
-		if nightly {
-			tag = want
-		}
-		if release.Tag == "" {
-			release, err = a.githubRelease(ctx, tag, a.responseTimeout())
-			if err != nil {
-				return fmt.Errorf("find bh release %s: %w", label, err)
-			}
-		}
 		client, err := a.githubClient(a.responseTimeout())
 		if err != nil {
 			return err
 		}
-		asset, ok := findReleaseAsset(release, file)
-		if !ok {
-			return fmt.Errorf("release %s has no build for %s (%s); see %s", release.Tag, platform, file, releasePageURL+"/releases")
+		tag := releaseTag
+		if tag == "" {
+			tag = "v" + want
+			if nightly {
+				tag = want
+			}
 		}
-		digest, err = releaseChecksum(ctx, client, release, asset, file)
+		base := releaseSite(client) + "/releases/download/" + url.PathEscape(tag)
+		digest, err = releaseChecksum(ctx, client, base, file)
 		if err != nil {
 			return err
 		}
+		asset := github.Asset{Name: file, URL: base + "/" + url.PathEscape(file)}
 		open = func(ctx context.Context) (io.ReadCloser, error) {
 			return client.Download(ctx, asset)
 		}
@@ -474,38 +499,17 @@ func publishedChecksum(ctx context.Context, client *transport.Client, url, file 
 	return digest, nil
 }
 
-func findReleaseAsset(release github.Release, name string) (github.Asset, bool) {
-	for _, asset := range release.Assets {
-		if asset.Name == name {
-			return asset, true
-		}
+func releaseChecksum(ctx context.Context, client github.Client, base, file string) (string, error) {
+	body, err := client.Download(ctx, github.Asset{Name: extensions.ChecksumsAsset, URL: base + "/" + extensions.ChecksumsAsset})
+	if err != nil {
+		return "", fmt.Errorf("download the checksum of %s: %w", file, err)
 	}
-	return github.Asset{}, false
-}
-
-// releaseChecksum returns the SHA-256 GitHub recorded for asset, or reads it from the release's
-// checksum files when the API did not record one.
-func releaseChecksum(ctx context.Context, client github.Client, release github.Release, asset github.Asset, file string) (string, error) {
-	if digest := asset.SHA256(); digest != "" {
-		return digest, nil
+	defer body.Close()
+	digest, err := extensions.ChecksumFor(body, file)
+	if err != nil {
+		return "", fmt.Errorf("read the checksum of %s: %w", file, err)
 	}
-	for _, name := range []string{file + ".sha256", extensions.ChecksumsAsset} {
-		checksum, ok := findReleaseAsset(release, name)
-		if !ok {
-			continue
-		}
-		body, err := client.Download(ctx, checksum)
-		if err != nil {
-			return "", fmt.Errorf("download the checksum of %s: %w", file, err)
-		}
-		digest, err := extensions.ChecksumFor(body, file)
-		_ = body.Close()
-		if err != nil {
-			return "", fmt.Errorf("read the checksum of %s: %w", file, err)
-		}
-		return digest, nil
-	}
-	return "", fmt.Errorf("release %s has no SHA-256 checksum for %s", release.Tag, file)
+	return digest, nil
 }
 
 // downloadRelease downloads file next to executable, so that it can replace it by renaming, and

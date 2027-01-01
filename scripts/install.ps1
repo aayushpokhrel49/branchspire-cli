@@ -23,10 +23,14 @@ $installDir = if ($env:GITEA_CLI_INSTALL_DIR) { $env:GITEA_CLI_INSTALL_DIR } els
 $version = $env:GITEA_CLI_VERSION
 if (-not $version) {
     try {
-        $version = (Invoke-RestMethod -Uri 'https://api.github.com/repos/aayushpokhrel49/branchspire-cli/releases/latest' -Headers @{ 'User-Agent' = 'bh-install' }).tag_name
+        $releasePage = Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/aayushpokhrel49/branchspire-cli/releases/latest'
+        if ($releasePage.Content -match '<meta property="og:url" content="[^"]*/releases/tag/(?:v)?([^"/]+)"') {
+            $version = $Matches[1]
+        }
     } catch {
-        throw "cannot read the latest release; set GITEA_CLI_VERSION"
+        $version = $null
     }
+    if (-not $version) { throw "cannot read the latest release; set GITEA_CLI_VERSION" }
 }
 $version = $version -replace '^v', ''
 # Nightly builds of the main branch are published as version main-nightly.

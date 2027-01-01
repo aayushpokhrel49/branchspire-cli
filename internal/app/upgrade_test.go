@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"gitea.dev/cli/internal/extensions/github"
 	"gitea.dev/cli/internal/version"
@@ -43,9 +42,9 @@ func TestDetectInstallation(t *testing.T) {
 }
 
 // releaseServer serves bh's latest GitHub release v0.3.0, counting the requests for it, and its
-// build for this system, whose recorded digest is digest, or the build's own digest when digest
-// is empty. It also serves the build from GITEA_CLI_DOWNLOAD_URL, with its .sha256 sidecar. other
-// serves the remaining requests.
+// build for this system, whose digest is digest, or the build's own digest when digest is empty.
+// It also serves the build from GITEA_CLI_DOWNLOAD_URL, with its .sha256 sidecar. other serves
+// the remaining requests.
 func releaseServer(t *testing.T, build []byte, digest string, requests *atomic.Int32, other http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	platform, err := releasePlatform(runtime.GOOS, runtime.GOARCH)
@@ -56,14 +55,16 @@ func releaseServer(t *testing.T, build []byte, digest string, requests *atomic.I
 		sum := sha256.Sum256(build)
 		digest = hex.EncodeToString(sum[:])
 	}
+	repo := "/" + releaseOwner + "/" + releaseName
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/" + releaseOwner + "/" + releaseName + "/releases/latest":
+		case repo + "/releases/latest":
 			requests.Add(1)
-			downloadURL := "http://" + r.Host + "/download/v0.3.0/" + assetName
-			_, _ = fmt.Fprintf(w, `{"tag_name":"v0.3.0","html_url":"https://github.com/aayushpokhrel49/branchspire-cli/releases/tag/v0.3.0","published_at":%q,"assets":[{"name":%q,"browser_download_url":%q,"digest":"sha256:%s"}]}`, time.Now().Add(-48*time.Hour).Format(time.RFC3339), assetName, downloadURL, digest)
-		case "/download/v0.3.0/" + assetName:
+			http.Redirect(w, r, repo+"/releases/tag/v0.3.0", http.StatusFound)
+		case repo + "/releases/download/v0.3.0/" + assetName:
 			_, _ = w.Write(build)
+		case repo + "/releases/download/v0.3.0/checksums.txt":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", digest, assetName)
 		case overridePath:
 			_, _ = w.Write(build)
 		case overridePath + ".sha256":
@@ -90,7 +91,7 @@ func releaseDeps(t *testing.T, server *httptest.Server, env map[string]string) (
 	deps.Executable = func() (string, error) { return executable, nil }
 	deps.Getenv = envFunc(env)
 	deps.GitHub = func() github.Client {
-		return github.Client{API: server.URL, HTTP: server.Client()}
+		return github.Client{API: server.URL, Web: server.URL, HTTP: server.Client()}
 	}
 	return deps, executable
 }
@@ -177,25 +178,6 @@ func TestUpgrade(t *testing.T) {
 		require.EqualError(t, err, "bh was installed with Homebrew; upgrade it with brew upgrade branchspire-cli")
 		require.Zero(t, requests.Load())
 	})
-}
-
-func TestReleaseChecksumFallsBackToChecksumsFile(t *testing.T) {
-	file := "branchspire-cli-0.3.0-linux-amd64"
-	digest := hex.EncodeToString(make([]byte, 32))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/checksums.txt" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_, _ = fmt.Fprintf(w, "%s  %s\n", digest, file)
-	}))
-	defer server.Close()
-	client := github.Client{API: server.URL, HTTP: server.Client()}
-	asset := github.Asset{Name: file, URL: server.URL + "/asset"}
-	release := github.Release{Tag: "v0.3.0", Assets: []github.Asset{asset, {Name: "checksums.txt", URL: server.URL + "/checksums.txt"}}}
-	got, err := releaseChecksum(context.Background(), client, release, asset, file)
-	require.NoError(t, err)
-	require.Equal(t, digest, got)
 }
 
 func TestUpdateNotifier(t *testing.T) {

@@ -24,13 +24,15 @@ const Host = "https://github.com"
 // Client reads public repositories and releases from GitHub.
 type Client struct {
 	// API is the REST API root, https://api.github.com unless a test replaces it.
-	API  string
+	API string
+	// Web is the site root, https://github.com unless a test replaces it.
+	Web  string
 	HTTP *http.Client
 }
 
 // New returns an anonymous client with a timeout.
 func New() Client {
-	return Client{API: "https://api.github.com", HTTP: &http.Client{Timeout: 5 * time.Minute, CheckRedirect: checkRedirect}}
+	return Client{API: "https://api.github.com", Web: Host, HTTP: &http.Client{Timeout: 5 * time.Minute, CheckRedirect: checkRedirect}}
 }
 
 // checkRedirect follows only HTTPS redirects, such as to GitHub's asset storage, and never
@@ -60,10 +62,8 @@ type Repository struct {
 
 // Release is a GitHub release.
 type Release struct {
-	Tag         string  `json:"tag_name"`
-	HTMLURL     string  `json:"html_url"`
-	PublishedAt string  `json:"published_at"`
-	Assets      []Asset `json:"assets"`
+	Tag    string  `json:"tag_name"`
+	Assets []Asset `json:"assets"`
 }
 
 // Asset is a GitHub release asset.
