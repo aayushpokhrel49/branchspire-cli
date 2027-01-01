@@ -38,10 +38,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view main-nightly >/dev/null 2>&1; then
-            gh release create main-nightly --prerelease --title "Nightly" --notes "Latest build of main"
+          for attempt in 1 2 3; do
+            if ! gh release view main-nightly >/dev/null 2>&1; then
+              break
+            fi
+            if gh release delete main-nightly --yes --cleanup-tag; then
+              break
+            fi
+            sleep 5
+          done
+          if gh release view main-nightly >/dev/null 2>&1; then
+            echo "could not remove the previous main-nightly release" >&2
+            exit 1
           fi
-          gh release upload main-nightly --clobber \
+          gh release create main-nightly --prerelease --title "Nightly" --notes "Latest build of main" --target "$GITHUB_SHA" \
             dist/branchspire-cli-* \
             dist/branchspire-cli_* \
             dist/checksums.txt \
